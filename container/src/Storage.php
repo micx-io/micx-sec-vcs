@@ -18,13 +18,46 @@ final class Storage
         if (is_link($data) || realpath($data) !== $data) {
             throw new \RuntimeException('Data root must be a canonical absolute path');
         }
-        $lockDirectory = $data . '/.mix-vcs-locks';
-        if (!is_dir($lockDirectory) && !mkdir($lockDirectory, 0700)) {
-            throw new \RuntimeException('Cannot create Git lock directory');
+    }
+
+    /** Mock state is disposable and must never create files on the data share. */
+    public function mockStateDirectory(): string
+    {
+        $temporaryRoot = realpath(sys_get_temp_dir());
+        if ($temporaryRoot === false) {
+            throw new \RuntimeException('Cannot resolve temporary directory: ' . sys_get_temp_dir());
         }
+
+        return $this->ensureLockDirectory(
+            $temporaryRoot . '/micx-vcs-mock-' . hash('sha256', $this->data)
+        );
+    }
+
+    private function ensureLockDirectory(string $lockDirectory): string
+    {
+        if (!is_dir($lockDirectory)) {
+            $previousUmask = umask(0000);
+            try {
+                if (!@mkdir($lockDirectory, 01777) && !is_dir($lockDirectory)) {
+                    throw new \RuntimeException('Cannot create VCS lock directory: ' . $lockDirectory);
+                }
+            } finally {
+                umask($previousUmask);
+            }
+        }
+
+        clearstatcache(true, $lockDirectory);
         if (is_link($lockDirectory) || realpath($lockDirectory) !== $lockDirectory) {
-            throw new \RuntimeException('Git lock directory must not be a symlink');
+            throw new \RuntimeException('VCS lock directory must not be a symlink: ' . $lockDirectory);
         }
+
+        // World-writable mit Sticky-Bit, damit fremde Prozesse Locks nicht unlinken.
+        $mode = fileperms($lockDirectory);
+        if ($mode === false || (($mode & 07777) !== 01777 && !chmod($lockDirectory, 01777))) {
+            throw new \RuntimeException('Cannot set shared VCS lock directory permissions: ' . $lockDirectory);
+        }
+
+        return $lockDirectory;
     }
 
     /** @throws Fault */
@@ -109,20 +142,53 @@ final class Storage
 
     /**
      * Serializes operations on the same directory across worker instances.
+     * Mock locks are local to the temporary filesystem.
      *
      * @template T
      * @param callable():T $action
      * @return T
      * @throws Fault When the workspace stays locked.
      */
-    public function lock(string $directory, callable $action): mixed
+    public function lock(string $directory, callable $action, bool $mock = false): mixed
     {
-        $handle = fopen($this->data . '/.mix-vcs-locks/' . hash('sha256', $directory), 'c');
+        $lockDirectory = $mock
+            ? $this->mockStateDirectory()
+            : $this->ensureLockDirectory($this->data . '/.mix-vcs-locks');
+        $path = $lockDirectory . '/' . hash('sha256', $directory);
+
+        // Exklusive Neuanlage mit gemeinsamen Rechten; vorhandene Locks nie ersetzen.
+        $previousUmask = umask(0000);
+        try {
+            $handle = @fopen($path, 'x+');
+        } finally {
+            umask($previousUmask);
+        }
         if ($handle === false) {
-            throw new Fault('IO_ERROR', 'Cannot acquire workspace lock');
+            clearstatcache(true, $path);
+            $stat = @lstat($path);
+            if ($stat === false || ($stat['mode'] & 0170000) !== 0100000 || $stat['nlink'] !== 1) {
+                throw new Fault('INVALID_PATH', 'Workspace lock is not a regular file: ' . $path);
+            }
+            $handle = @fopen($path, 'r+');
+        }
+        if ($handle === false) {
+            throw new Fault('IO_ERROR', 'Cannot open workspace lock: ' . $path);
         }
 
         try {
+            // Prüfe die Identität des geöffneten Locks vor chmod und flock.
+            $opened = fstat($handle);
+            clearstatcache(true, $path);
+            $current = @lstat($path);
+            if ($opened === false || $current === false
+                || ($current['mode'] & 0170000) !== 0100000 || $current['nlink'] !== 1
+                || $opened['dev'] !== $current['dev'] || $opened['ino'] !== $current['ino']) {
+                throw new Fault('INVALID_PATH', 'Workspace lock was replaced: ' . $path);
+            }
+            if (($current['mode'] & 0777) !== 0666 && !chmod($path, 0666)) {
+                throw new Fault('IO_ERROR', 'Cannot set shared workspace lock permissions: ' . $path);
+            }
+
             $deadline = microtime(true) + 5;
             while (!flock($handle, LOCK_EX | LOCK_NB)) {
                 if (microtime(true) > $deadline) {

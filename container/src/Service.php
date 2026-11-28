@@ -226,7 +226,7 @@ final class Service
 
     /**
      * Executes the directory-based test mode without invoking Git or SSH.
-     * Only the published content fingerprint is persisted; no Git history is created.
+     * Only a disposable content fingerprint in temporary storage is kept.
      *
      * @param array<string,mixed> $params RPC parameters
      * @return array<string,mixed> Simulated response
@@ -292,7 +292,7 @@ final class Service
                     'mockMode' => true,
                 ];
             }
-            // Der Snapshot liegt ausserhalb des Checkouts und unter derselben Workspace-Sperre.
+            // Mock-Snapshot und Workspace-Sperre liegen ausschließlich im temporären Verzeichnis.
             if (in_array($method, ['pull', 'push', 'status'], true)) {
                 $snapshot = new MockSnapshot($this->storage, $relative, $params['url'], $branch);
                 if ($method === 'pull') {
@@ -314,7 +314,7 @@ final class Service
                 return ['branches' => [['name' => $branch, 'latestCommit' => null]], 'mockMode' => true];
             }
             return ['revision' => '', 'mockMode' => true];
-        });
+        }, mock: true);
     }
 
     /**

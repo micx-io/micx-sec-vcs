@@ -131,13 +131,16 @@ schon existieren, auch bei `pull`. Ein fehlender Checkout liefert
 `NOT_FOUND`. In Production bleibt der Mock Mode deaktiviert.
 
 `hasUnpushedChanges()` vergleicht im serverseitigen Mock Mode die tatsächlichen
-Dateinamen und SHA-256-Inhaltsprüfsummen mit einem persistenten Snapshot.
+Dateinamen und SHA-256-Inhaltsprüfsummen mit einem temporären Snapshot.
 Der erste erfolgreiche `pull` setzt den Ausgangsstand; weitere Pulls und
 `commit` behalten ihn bei. `push` aktualisiert ihn. Ohne Snapshot meldet
 `status` vorsorglich Änderungen. Bereits vor dem ersten Pull vorhandene
 Änderungen können nicht von dessen Ausgangsstand unterschieden werden.
-Der Snapshot liegt außerhalb des Checkouts im privaten Lock-Verzeichnis
-des persistenten Datenvolumes. Es werden keine Originalinhalte oder
+Mock-Snapshot und Mock-Locks liegen unter `/tmp/micx-vcs-mock-*` (bzw.
+im PHP-Temp-Verzeichnis), niemals auf dem Data-Share. Der Snapshot darf
+bei einem Container-Neustart verloren gehen und wird beim nächsten Pull
+neu initialisiert. Mock-Status und Locks sind nur zwischen Workern mit
+demselben Temp-Dateisystem gemeinsam. Es werden keine Originalinhalte oder
 historischen Revisionen gespeichert. Symlinks und interne VCS-Metadaten
 werden nicht erfasst; Git-Ignore-Regeln werden im Mock Mode nicht ausgewertet.
 

@@ -12,7 +12,7 @@ final class MockSnapshot
     public function __construct(Storage $storage, string $relative, string $url, string $branch)
     {
         $key = hash('sha256', json_encode([$relative, $url, $branch], JSON_THROW_ON_ERROR));
-        $this->path = $storage->data . '/.mix-vcs-locks/mock-' . $key . '.sha256';
+        $this->path = $storage->mockStateDirectory() . '/mock-' . $key . '.sha256';
     }
 
     /** Establish the baseline once; subsequent pulls preserve unpublished changes. */
@@ -44,8 +44,8 @@ final class MockSnapshot
 
         try {
             if (dirname($temporary) !== dirname($this->path)
-                || !chmod($temporary, 0600)
                 || file_put_contents($temporary, $fingerprint) !== strlen($fingerprint)
+                || !chmod($temporary, 0666)
                 || !rename($temporary, $this->path)) {
                 throw new Fault('IO_ERROR', 'Cannot save mock snapshot: ' . $this->path);
             }

@@ -43,8 +43,11 @@ Der Worker ruft im Mock Mode niemals Git oder SSH auf und erstellt keine
 die tatsächlichen Dateinamen und Inhaltsprüfsummen mit einem Snapshot.
 Der erste Pull initialisiert ihn, weitere Pulls und Commits lassen ihn
 unverändert, ein Push aktualisiert ihn. Ohne Snapshot gilt der Status
-vorsorglich als geändert. Die Prüfsumme liegt im persistenten privaten
-`.mix-vcs-locks`-Verzeichnis, nicht im Checkout. Symlinks und interne
+vorsorglich als geändert. Mock-Snapshot und Mock-Locks liegen unter
+`/tmp/micx-vcs-mock-*` (bzw. im PHP-Temp-Verzeichnis), nicht auf dem
+Data-Share. Sie dürfen beim Container-Neustart verloren gehen; der nächste
+Pull initialisiert den Ausgangsstand. Mehrere Mock-Worker teilen den Status
+nur bei gemeinsamem Temp-Dateisystem. Symlinks und interne
 VCS-Metadaten sind ausgenommen; Git-Ignore-Regeln gelten hier nicht.
 RPC-Erfolgs- und Fehlerantworten enthalten `mockMode: true`. Der Client kann den Modus
 nicht ändern. `ping` bleibt eine reine Erreichbarkeitsprüfung.
@@ -85,8 +88,8 @@ RabbitMQ gestartet wird. Für den Mount muss UID/GID `10001:10001`
 Zugriff haben. Das Volume wird beim Start absichtlich nicht mit `chmod`
 oder `chown` verändert: Rechte auf dem Host beziehungsweise über Volume-
 Ownership, Gruppen oder ACLs korrekt bereitstellen. Unterhalb des
-bereitgestellten Daten-Roots kann der Worker sein internes
-`.mix-vcs-locks`-Verzeichnis anlegen.
+bereitgestellten Daten-Roots legt der Worker im regulären Git-Modus bei
+der ersten Sperre das gemeinsame `.mix-vcs-locks`-Verzeichnis an.
 
 ### Herkunft von vorhandenen /data-Inhalten
 
@@ -146,9 +149,13 @@ erhalten. Eine abweichende `umask` (etwa `0022` oder `0007`) kann dazu
 führen, dass der VCS-Worker neue oder geänderte Dateien nicht mehr
 beschreiben kann. Die `umask` ändert bestehende Berechtigungen nicht.
 
-Der private Lock-Ordner `.mix-vcs-locks` ist von der Checkout-Prüfung
-ausgenommen. Die SSH-Schlüssel werden getrennt mit restriktiven Rechten
-(`0600`) angelegt.
+Der gemeinsame Lock-Ordner `.mix-vcs-locks` im Git-Modus ist von der
+Checkout-Prüfung ausgenommen. Lock-Verzeichnisse erhalten `01777`
+(world-writable mit Sticky-Bit), Lock- und Mock-Snapshot-Dateien `0666`.
+Vorhandene Lock-Dateien werden bei Verwendung korrigiert, soweit der
+Worker die Rechte ändern darf. Das Volume darf nur von vertrauenswürdigen
+Prozessen beschrieben werden. Git-Metadaten unter `.git` und SSH-Schlüssel
+unter `/run/micx` bleiben ausdrücklich geschützt.
 
 ### Temporäre SSH-Host-Keys
 

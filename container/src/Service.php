@@ -226,7 +226,7 @@ final class Service
 
     /**
      * Executes the directory-based test mode without invoking Git or SSH.
-     * No repository metadata or simulated commits are persisted.
+     * Only the published content fingerprint is persisted; no Git history is created.
      *
      * @param array<string,mixed> $params RPC parameters
      * @return array<string,mixed> Simulated response
@@ -292,8 +292,20 @@ final class Service
                     'mockMode' => true,
                 ];
             }
-            if ($method === 'status') {
-                return ['revision' => '', 'hasUnpushedChanges' => false, 'mockMode' => true];
+            // Der Snapshot liegt ausserhalb des Checkouts und unter derselben Workspace-Sperre.
+            if (in_array($method, ['pull', 'push', 'status'], true)) {
+                $snapshot = new MockSnapshot($this->storage, $relative, $params['url'], $branch);
+                if ($method === 'pull') {
+                    $snapshot->initialize($directory);
+                } elseif ($method === 'push') {
+                    $snapshot->publish($directory);
+                } else {
+                    return [
+                        'revision' => '',
+                        'hasUnpushedChanges' => $snapshot->hasChanges($directory),
+                        'mockMode' => true,
+                    ];
+                }
             }
             if ($method === 'log') {
                 return ['entries' => [], 'mockMode' => true];

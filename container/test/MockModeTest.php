@@ -52,10 +52,29 @@ final class MockModeTest extends TestCase
         self::assertDirectoryExists($base . '/repo/main');
         self::assertDirectoryDoesNotExist($base . '/repo/main/.git');
 
+        self::assertFalse($dispatcher->handle($request('status'))['result']['hasUnpushedChanges']);
         file_put_contents($base . '/repo/main/hello.txt', 'unchanged');
+        self::assertTrue($dispatcher->handle($request('status'))['result']['hasUnpushedChanges']);
         self::assertTrue($dispatcher->handle($request('commit', ['message' => 'Test']))['ok']);
+        self::assertTrue($dispatcher->handle($request('status'))['result']['hasUnpushedChanges']);
+        self::assertTrue($dispatcher->handle($request('pull'))['ok']);
+        self::assertTrue($dispatcher->handle($request('status'))['result']['hasUnpushedChanges']);
         self::assertTrue($dispatcher->handle($request('push'))['ok']);
         self::assertFalse($dispatcher->handle($request('status'))['result']['hasUnpushedChanges']);
+
+        // Auch gleich lange Inhaltsaenderungen und ein neuer Worker bleiben erkennbar.
+        file_put_contents($base . '/repo/main/hello.txt', 'different');
+        self::assertTrue($dispatcher->handle($request('status'))['result']['hasUnpushedChanges']);
+        $service = new Service(new Storage($base), $base . '/missing-key', $base . '/missing-hosts', true);
+        $dispatcher = new Dispatcher($service->execute(...), true);
+        self::assertTrue($dispatcher->handle($request('status'))['result']['hasUnpushedChanges']);
+        file_put_contents($base . '/repo/main/hello.txt', 'unchanged');
+        self::assertFalse($dispatcher->handle($request('status'))['result']['hasUnpushedChanges']);
+        unlink($base . '/repo/main/hello.txt');
+        self::assertTrue($dispatcher->handle($request('status'))['result']['hasUnpushedChanges']);
+        file_put_contents($base . '/repo/main/hello.txt', 'unchanged');
+        self::assertFalse($dispatcher->handle($request('status'))['result']['hasUnpushedChanges']);
+        self::assertSame(['hello.txt'], array_values(array_diff(scandir($base . '/repo/main'), ['.', '..'])));
         self::assertSame([], $dispatcher->handle($request('log'))['result']['entries']);
         self::assertSame('main', $dispatcher->handle($request('branches'))['result']['branches'][0]['name']);
         self::assertSame('unchanged', file_get_contents($base . '/repo/main/hello.txt'));

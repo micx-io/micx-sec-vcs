@@ -130,6 +130,17 @@ Die lokalen Client-Mocks unterscheiden sich vom **serverseitigen**
 schon existieren, auch bei `pull`. Ein fehlender Checkout liefert
 `NOT_FOUND`. In Production bleibt der Mock Mode deaktiviert.
 
+`hasUnpushedChanges()` vergleicht im serverseitigen Mock Mode die tatsächlichen
+Dateinamen und SHA-256-Inhaltsprüfsummen mit einem persistenten Snapshot.
+Der erste erfolgreiche `pull` setzt den Ausgangsstand; weitere Pulls und
+`commit` behalten ihn bei. `push` aktualisiert ihn. Ohne Snapshot meldet
+`status` vorsorglich Änderungen. Bereits vor dem ersten Pull vorhandene
+Änderungen können nicht von dessen Ausgangsstand unterschieden werden.
+Der Snapshot liegt außerhalb des Checkouts im privaten Lock-Verzeichnis
+des persistenten Datenvolumes. Es werden keine Originalinhalte oder
+historischen Revisionen gespeichert. Symlinks und interne VCS-Metadaten
+werden nicht erfasst; Git-Ignore-Regeln werden im Mock Mode nicht ausgewertet.
+
 `getFile()` liefert in beiden Mock-Modi einen festen Text mit dem Marker
 `[MOCK MODE - Generated Original Content]` als simulierten Originalinhalt.
 Damit kann der Diff View ohne Git-Historie getestet werden. Der Platzhalter

@@ -39,8 +39,14 @@ Arbeitsverzeichnis muss bei allen Repository-Operationen bereits existieren;
 Development- oder Production-Modus zu prüfen. Für Production ist
 `CONF_MOCK_MODE=false` in der Worker-Konfiguration zu setzen.
 Der Worker ruft im Mock Mode niemals Git oder SSH auf und erstellt keine
-`.git`-Metadaten. Status und Historie sind simuliert. RPC-Erfolgs- und
-Fehlerantworten enthalten `mockMode: true`. Der Client kann den Modus
+`.git`-Metadaten. Die Historie bleibt simuliert; `status` vergleicht
+die tatsächlichen Dateinamen und Inhaltsprüfsummen mit einem Snapshot.
+Der erste Pull initialisiert ihn, weitere Pulls und Commits lassen ihn
+unverändert, ein Push aktualisiert ihn. Ohne Snapshot gilt der Status
+vorsorglich als geändert. Die Prüfsumme liegt im persistenten privaten
+`.mix-vcs-locks`-Verzeichnis, nicht im Checkout. Symlinks und interne
+VCS-Metadaten sind ausgenommen; Git-Ignore-Regeln gelten hier nicht.
+RPC-Erfolgs- und Fehlerantworten enthalten `mockMode: true`. Der Client kann den Modus
 nicht ändern. `ping` bleibt eine reine Erreichbarkeitsprüfung.
 
 

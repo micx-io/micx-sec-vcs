@@ -25,7 +25,7 @@ final class RpcClient
     /** @param array<string,mixed> $params
      *  @return array<string,mixed>
      */
-    public function call(string $method, array $params = [], ?float $timeout = null): array
+    public function call(string $method, array $params = [], ?float $timeout = null, int $version = 1): array
     {
         $timeout ??= $this->timeout;
         if (!is_finite($timeout) || $timeout <= 0 || $timeout > 300) {
@@ -33,7 +33,7 @@ final class RpcClient
         }
 
         $id = bin2hex(random_bytes(16));
-        $request = ['version' => 1, 'id' => $id, 'method' => $method, 'params' => $params];
+        $request = ['version' => $version, 'id' => $id, 'method' => $method, 'params' => $params];
 
         try {
             $reply = $this->transport->request($request, $timeout);
@@ -65,7 +65,17 @@ final class RpcClient
             );
         }
 
-        if (($reply['version'] ?? null) !== 1 || ($reply['id'] ?? null) !== $id
+        // Ein alter Worker lehnt Version 2 ab, statt den Pfad zu ignorieren.
+        if ($version === 2 && ($reply['version'] ?? null) === 1 && ($reply['id'] ?? null) === $id
+            && ($reply['ok'] ?? null) === false && ($reply['error']['code'] ?? null) === 'INVALID_REQUEST') {
+            throw new InternalException(
+                ErrorCode::UNSUPPORTED_OPERATION,
+                'Worker update required for single-file operations: ' . ($params['path'] ?? ''),
+                $method,
+            );
+        }
+
+        if (($reply['version'] ?? null) !== $version || ($reply['id'] ?? null) !== $id
             || !is_bool($reply['ok'] ?? null)) {
             throw new InternalException(ErrorCode::INVALID_RESPONSE, 'Ungültige RPC-Antwort vom Worker.', $method);
         }

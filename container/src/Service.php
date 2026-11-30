@@ -19,7 +19,7 @@ final class Service
      * Executes a repository RPC from its URL, branch and client-chosen path.
      *
      * @param string $method SDK repository method: ping, pull, push, commit,
-     *                       status, log, branches, getFile or getChangedFiles.
+     *                       status, log, branches, getFile, getChangedFiles or purgeChanged.
      * @param array<string,mixed> $params Required url, branch and directory.
      * @return array<string,mixed> RPC result.
      * @throws Fault Invalid parameters, unavailable Git or failed operation.
@@ -48,11 +48,22 @@ final class Service
             throw new Fault('UNKNOWN_METHOD', 'Unknown RPC method');
         }
 
-        if ($this->mockMode) {
-            return $this->mockExecute($method, $params, $branch, $relative);
+        $path = null;
+        if (in_array($method, ['push', 'purgeChanged'], true)) {
+            $path = $params['path'] ?? null;
+            if ($path !== null) {
+                if (!is_string($path)) {
+                    throw new Fault('INVALID_REQUEST', 'path must be a string or null');
+                }
+                $path = Storage::relative($path);
+            }
         }
 
-        return $this->storage->lock($relative, function () use ($method, $params, $url, $branch, $relative): array {
+        if ($this->mockMode) {
+            return $this->mockExecute($method, $params, $branch, $relative, $path);
+        }
+
+        return $this->storage->lock($relative, function () use ($method, $params, $url, $branch, $relative, $path): array {
             // Den Pfad nach Erwerb der Sperre erneut auf Symlinks prüfen.
             $directory = $this->storage->directory($relative);
             $gitDirectory = $directory . '/.git';
@@ -140,9 +151,13 @@ final class Service
                             throw new Fault('INVALID_REQUEST', 'Invalid commit author name or email');
                         }
                     }
-                    $git->commit($message, $authorName, $authorEmail);
-                    if ($method === 'push') {
-                        $git->push();
+                    if ($method === 'push' && $path !== null) {
+                        $git->push($path, $message, $authorName, $authorEmail);
+                    } else {
+                        $git->commit($message, $authorName, $authorEmail);
+                        if ($method === 'push') {
+                            $git->push();
+                        }
                     }
                     break;
 
@@ -161,7 +176,7 @@ final class Service
                     return $git->getChangesSincePush($branch, $base, $target);
 
                 case 'purgeChanged':
-                    $git->purgeChanged($branch);
+                    $git->purgeChanged($branch, $path);
                     return ['revision' => $git->getRev()];
 
                 case 'getFile':
@@ -233,9 +248,9 @@ final class Service
      * @throws Fault On invalid input or directory access errors
      * @see self::execute()
      */
-    private function mockExecute(string $method, array $params, string $branch, string $relative): array
+    private function mockExecute(string $method, array $params, string $branch, string $relative, ?string $path): array
     {
-        return $this->storage->lock($relative, function () use ($method, $params, $branch, $relative): array {
+        return $this->storage->lock($relative, function () use ($method, $params, $branch, $relative, $path): array {
             // Dieselben Pfadregeln gelten auch für simulierte Operationen.
             $directory = $this->storage->directory($relative);
             if ($method === 'commit' || $method === 'push') {
@@ -273,6 +288,9 @@ final class Service
                     'deleted' => ['mock_deleted.txt'],
                     'mockMode' => true,
                 ];
+            }
+            if ($path !== null) {
+                throw new Fault('UNSUPPORTED', 'Cannot perform single-file ' . $method . ' in mock mode: ' . $path);
             }
             if ($method === 'getFile') {
                 Storage::relative($params['path'] ?? '');

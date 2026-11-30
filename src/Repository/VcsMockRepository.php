@@ -156,18 +156,34 @@ final class VcsMockRepository implements VcsRepository
         $this->writeJournal($journal);
     }
 
-    public function push(string $message = 'Update workspace'): void
+    /** @inheritDoc */
+    public function push(string $message = 'Update workspace', ?string $path = null): void
     {
+        if ($path !== null) {
+            $this->getDirectory();
+            throw new OperationFailedException(
+                ErrorCode::UNSUPPORTED_OPERATION,
+                'Cannot publish only one file in mock mode: ' . $path,
+                'push',
+            );
+        }
         $this->commit($message);
         $journal = $this->readJournal();
         $journal['pushedCommit'] = $journal['history'][0]['id'] ?? null;
         $this->writeJournal($journal);
     }
 
-    /** Mock deliberately simulates success without changing files or journal. */
-    public function purgeChanged(): void
+    /** Mock simulates a global purge; it has no individual historical file bytes. */
+    public function purgeChanged(?string $path = null): void
     {
         $this->getDirectory();
+        if ($path !== null) {
+            throw new OperationFailedException(
+                ErrorCode::UNSUPPORTED_OPERATION,
+                'Cannot restore published file in mock mode: ' . $path,
+                'purgeChanged',
+            );
+        }
     }
 
     public function hasUnpushedChanges(): bool

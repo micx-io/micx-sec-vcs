@@ -57,24 +57,33 @@ interface VcsRepository
     /** Record working tree changes without publishing them. */
     public function commit(string $message = 'Update workspace'): void;
 
-    /** Commit current changes and publish with local conflict preference without force. */
-    public function push(string $message = 'Update workspace'): void;
-
-    /** Discard local commits and all non-ignored changes since the last known published state. */
-    public function purgeChanged(): void;
+    /**
+     * Commit and publish changes without force push. With null, publish all
+     * changes using local conflict preference. With a path, publish only
+     * that file's current contents (or deletion), excluding other local
+     * changes and unpublished commits. A competing remote edit to the
+     * selected file requires a pull before retrying.
+     * Example: $repo->push('Update homepage', path: 'docs/index.md');
+     * @param string $message Commit message.
+     * @param string|null $path Exact repository-relative file, or null for all changes.
+     * @return void
+     * @throws \Micx\Vcs\Exception\VcsException On failure, conflict or scoped mock operation.
+     * @see self::commit()
+     */
+    public function push(string $message = 'Update workspace', ?string $path = null): void;
 
     /**
-     * Restore one repository-relative file to the last known published state.
-     * Restores modified or deleted files and removes unpublished new files;
-     * leaves other paths, local commits and the remote branch untouched.
-     * Both mock backends reject this operation because they lack historical bytes.
-     * Example: $repo->purgeFile('docs/index.md');
-     * @param string $path Exact repository-relative file path, not a directory or pattern.
-     * @throws \Micx\Vcs\Exception\VcsException If the file cannot be safely restored.
-     * @see self::purgeChanged()
+     * Discard changes since the last known published state. With null, discard
+     * all non-ignored changes and local commits. With a path, restore only
+     * that file or remove it if unpublished; other files, local commits and
+     * the remote branch remain untouched. Mock backends reject scoped purges.
+     * Example: $repo->purgeChanged('docs/index.md');
+     * @param string|null $path Exact repository-relative file, or null for all changes.
+     * @return void
+     * @throws \Micx\Vcs\Exception\VcsException If changes cannot be safely restored.
      * @see self::getChangedFiles()
      */
-    public function purgeFile(string $path): void;
+    public function purgeChanged(?string $path = null): void;
 
     /** True for dirty files OR committed changes not yet published. */
     public function hasUnpushedChanges(): bool;

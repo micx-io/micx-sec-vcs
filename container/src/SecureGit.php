@@ -11,7 +11,7 @@ final class SecureGit extends GitRepository
     {
         parent::__construct($url, $work, 'MICX', 'micx@localhost');
     }
-    public function run(array $args, bool $remote = false, int $maxBytes = 3145728): string
+    public function run(array $args, bool $remote = false, int $maxBytes = 3145728, ?string $indexFile = null): string
     {
         $base = ['git', '--git-dir='.$this->gitDir, '--work-tree='.$this->work,
             '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.attributesFile=/dev/null',
@@ -23,6 +23,9 @@ final class SecureGit extends GitRepository
         $env = ['PATH'=>'/usr/local/bin:/usr/bin:/bin', 'HOME'=>dirname($this->key), 'LANG'=>'C.UTF-8',
             'GIT_CONFIG_NOSYSTEM'=>'1', 'GIT_CONFIG_GLOBAL'=>'/dev/null', 'GIT_TERMINAL_PROMPT'=>'0',
             'GIT_ATTR_NOSYSTEM'=>'1', 'GIT_NO_REPLACE_OBJECTS'=>'1'];
+        if ($indexFile !== null) {
+            $env['GIT_INDEX_FILE'] = $indexFile;
+        }
         // Nur Working-Tree-Schreiboperationen benötigen eine offene umask.
         // Git verwaltet Metadaten weiterhin mit privaten Rechten.
         $writesWorktree = in_array($args[0] ?? '', ['checkout', 'merge', 'reset', 'restore'], true)
@@ -249,10 +252,24 @@ final class SecureGit extends GitRepository
         }
     }
 
-    public function push()
+    /**
+     * Publish the local branch, or only the specified file from the working tree.
+     * @param string|null $path Exact repository-relative file, null for the existing branch push.
+     * @param string $message Commit message for a scoped push.
+     * @param string|null $authorName Scoped commit author and committer.
+     * @param string|null $authorEmail Scoped commit author and committer email.
+     * @throws Fault If publishing or reconciling the checkout fails.
+     * @see self::commit()
+     */
+    public function push(?string $path = null, string $message = 'Update workspace', ?string $authorName = null, ?string $authorEmail = null)
     {
         $this->assertNoPendingPullStash();
         $branch = trim($this->run(['symbolic-ref', '--short', 'HEAD']));
+        if ($path !== null) {
+            $this->pushSelected($branch, $path, $message, $authorName, $authorEmail);
+            return;
+        }
+
         // Preserve remote history and non-conflicting changes. For each
         // competing update, merge with the local side winning conflicts.
         for ($attempt = 0; $attempt < 3; $attempt++) {
@@ -266,6 +283,101 @@ final class SecureGit extends GitRepository
                     throw $failure;
                 }
             }
+        }
+    }
+
+    /**
+     * Build the outgoing commit on the actual remote tip using a separate index.
+     * Other local commits and staged/unstaged files can never become its parents
+     * or tree entries by accident.
+     */
+    private function pushSelected(string $branch, string $path, string $message, ?string $authorName, ?string $authorEmail): void
+    {
+        Storage::relative($path);
+        $local = $this->getRev();
+        if ($local === '' || $this->run(['ls-files', '--unmerged', '-z']) !== ''
+            || is_file($this->gitDir . '/MERGE_HEAD')) {
+            throw new Fault('CONFLICT', 'Cannot publish file without a resolved local commit: ' . $path);
+        }
+        $literal = ':(literal)' . $path;
+        $identity = $authorName !== null && $authorEmail !== null
+            ? ['-c', 'user.name=' . $authorName, '-c', 'user.email=' . $authorEmail] : [];
+
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $this->fetchBranch($branch);
+            $base = $this->getPublishedRevision($branch);
+            if ($base === null) {
+                throw new Fault('GIT_FAILED', 'Cannot publish file without a remote base: ' . $path);
+            }
+            $state = $this->singleFileState($path, $base);
+
+            // Der temporäre Index liegt in den privaten Git-Metadaten.
+            $index = $this->gitDir . '/micx-index-' . bin2hex(random_bytes(16));
+            try {
+                $this->run(['read-tree', $base], indexFile: $index);
+                if ($state['published'] || file_exists($state['absolute'])) {
+                    $args = ['add', '--all'];
+                    if ($state['tracked']) {
+                        $args[] = '--force';
+                    }
+                    $this->run([...$args, '--', $literal], indexFile: $index);
+                }
+
+                // Auch Datei-/Verzeichniskonflikte dürfen keine weiteren Pfade publizieren.
+                $changes = $this->run(['diff', '--cached', '--name-only', '-z', '--no-renames', $base, '--'], indexFile: $index);
+                if ($changes !== '' && $changes !== $path . "\0") {
+                    throw new Fault('CONFLICT', 'Publishing file would change other paths: ' . $path);
+                }
+
+                $published = $base;
+                if ($changes !== '') {
+                    // Remote-Änderungen an derselben Datei zuerst bewusst per Pull integrieren.
+                    $common = trim($this->run(['merge-base', $local, $base]));
+                    if ($this->run(['diff', '--name-only', '-z', '--no-renames', $common, $base, '--', $literal]) !== '') {
+                        throw new Fault('CONFLICT', 'Remote file changed; pull before publishing: ' . $path);
+                    }
+                    $tree = trim($this->run(['write-tree'], indexFile: $index));
+                    $published = trim($this->run([...$identity, 'commit-tree', $tree, '-p', $base, '-m', $message]));
+                }
+            } finally {
+                foreach ([$index, $index . '.lock'] as $temporary) {
+                    clearstatcache(true, $temporary);
+                    if (file_exists($temporary) && !unlink($temporary)) {
+                        throw new Fault('IO_ERROR', 'Cannot remove temporary Git index: ' . $temporary);
+                    }
+                }
+            }
+
+            // Push ausschließlich diesen Commit; ein konkurrierender Push wird nie erzwungen.
+            if ($published !== $base) {
+                try {
+                    $this->run(['push', 'origin', $published . ':refs/heads/' . $branch]);
+                } catch (Fault $failure) {
+                    if ($failure->kind === 'PUSH_REJECTED' && $attempt < 2) {
+                        continue;
+                    }
+                    throw $failure;
+                }
+            }
+
+            try {
+                if ($local === $base) {
+                    // Ohne divergierende Commits bleiben auch andere Indexeinträge erhalten.
+                    if ($published !== $base) {
+                        $this->run(['update-ref', 'HEAD', $published, $local]);
+                    }
+                    $this->run(['reset', '--quiet', $published, '--', $literal]);
+                } else {
+                    // Vorhandene lokale Commits und Entwürfe bleiben im Checkout.
+                    $this->integrateRemote($published);
+                }
+            } catch (Fault $failure) {
+                throw new Fault('CONFLICT', 'File is published, but checkout reconciliation failed: ' . $path, [
+                    'publishedRevision' => $published,
+                    'cause' => ['code' => $failure->kind, 'message' => $failure->getMessage()],
+                ]);
+            }
+            return;
         }
     }
 
@@ -479,35 +591,54 @@ final class SecureGit extends GitRepository
         }
     }
 
-    /** Last known published commit; null means this branch has never been published. */
-    public function purgeChanged(string $branch): void
+    /**
+     * Restore the published state. A null path discards all local commits and
+     * changes; a file path limits the operation to one index/worktree entry.
+     * @param string $branch Checked-out branch.
+     * @param string|null $path Exact repository-relative file, null for all changes.
+     * @throws Fault If the published base is unavailable or another path would be affected.
+     * @see self::getChangesSincePush()
+     */
+    public function purgeChanged(string $branch, ?string $path = null): void
     {
+        if ($path !== null) {
+            $this->assertNoPendingPullStash();
+        }
         $revision = $this->getPublishedRevision($branch);
-        if ($revision === null) throw new Fault('GIT_FAILED', 'Cannot discard changes without a published base.');
+        if ($revision === null) {
+            throw new Fault('GIT_FAILED', 'Cannot discard changes without a published base.' . ($path === null ? '' : ' File: ' . $path));
+        }
         $this->run(['cat-file', '-e', $revision . '^{commit}']);
-        $this->run(['reset', '--hard', $revision]);
-        // Never use -x: ignored dependencies and local configuration must survive.
-        $this->run(['clean', '-fd']);
-        if ($this->pendingPullStash() !== null) {
-            $this->run(['stash', 'drop', 'stash@{0}']);
+
+        if ($path === null) {
+            $this->run(['reset', '--hard', $revision]);
+            // Never use -x: ignored dependencies and local configuration must survive.
+            $this->run(['clean', '-fd']);
+            if ($this->pendingPullStash() !== null) {
+                $this->run(['stash', 'drop', 'stash@{0}']);
+            }
+            return;
+        }
+
+        $state = $this->singleFileState($path, $revision);
+        $literal = ':(literal)' . $path;
+
+        // Index und Working Tree nur für die gewählte Datei zurücksetzen.
+        if ($state['published'] || $state['tracked']) {
+            $this->run(['restore', '--source=' . $revision, '--staged', '--worktree', '--', $literal]);
+        } elseif (file_exists($state['absolute'])) {
+            // Untracked Dateien dürfen nur entfernt werden, wenn sie nicht ignoriert sind.
+            if ($this->run(['ls-files', '--others', '--exclude-standard', '-z', '--', $literal]) !== $path . "\0") {
+                throw new Fault('INVALID_PATH', 'Cannot discard ignored or unrelated file: ' . $path);
+            }
+            $this->run(['clean', '-f', '--', $literal]);
         }
     }
 
-    /**
-     * Restore exactly one regular file to the published tree without moving HEAD.
-     * @param string $branch Checked-out branch.
-     * @param string $path Validated repository-relative filename.
-     * @throws Fault If the published base is unavailable or another path would be affected.
-     * @see self::purgeChanged()
-     */
-    public function purgeFile(string $branch, string $path): void
+    /** @return array{absolute:string,tracked:bool,published:bool} */
+    private function singleFileState(string $path, string $revision): array
     {
-        $this->assertNoPendingPullStash();
-        $revision = $this->getPublishedRevision($branch);
-        if ($revision === null) {
-            throw new Fault('GIT_FAILED', 'Cannot restore file without a published base: ' . $path);
-        }
-        $this->run(['cat-file', '-e', $revision . '^{commit}']);
+        Storage::relative($path);
         $literal = ':(literal)' . $path;
 
         // Weder Verzeichnisse noch Symlinks oder verschachtelte Checkouts bearbeiten.
@@ -519,37 +650,28 @@ final class SecureGit extends GitRepository
             $last = $index === count($parts) - 1;
             if (is_link($cursor) || (file_exists($cursor) && ($last ? !is_file($cursor) : !is_dir($cursor)))
                 || (!$last && (file_exists($cursor . '/.git') || is_link($cursor . '/.git')))) {
-                throw new Fault('INVALID_PATH', 'Cannot safely restore file: ' . $path);
+                throw new Fault('INVALID_PATH', 'Cannot safely operate on file: ' . $path);
             }
         }
 
         // Ein literaler Pathspec kann auch Verzeichnisinhalte auswählen.
-        // Verhindere vor dem Restore jeden Datei-/Verzeichniskonflikt im Index.
+        // Verhindere vor jeder Operation Datei-/Verzeichniskonflikte im Index.
         $tracked = false;
         foreach (explode("\0", $this->run(['ls-files', '-z'])) as $entry) {
             if ($entry === $path) {
                 $tracked = true;
             } elseif ($entry !== '' && (str_starts_with($entry, $path . '/') || str_starts_with($path, $entry . '/'))) {
-                throw new Fault('CONFLICT', 'Restoring file would affect another indexed path: ' . $entry);
+                throw new Fault('CONFLICT', 'File operation would affect another indexed path: ' . $entry);
             }
         }
         $published = $this->run(['ls-tree', '-z', $revision, '--', $literal]);
         if ($published !== '' && !preg_match('/^100(?:644|755) blob [0-9a-f]+\t/', $published)) {
             throw new Fault('INVALID_PATH', 'Published path is not a regular file: ' . $path);
         }
-
-        // Index und Working Tree nur für die gewählte Datei zurücksetzen.
-        if ($published !== '' || $tracked) {
-            $this->run(['restore', '--source=' . $revision, '--staged', '--worktree', '--', $literal]);
-        } elseif (file_exists($cursor)) {
-            // Untracked Dateien dürfen nur entfernt werden, wenn sie nicht ignoriert sind.
-            if ($this->run(['ls-files', '--others', '--exclude-standard', '-z', '--', $literal]) !== $path . "\0") {
-                throw new Fault('INVALID_PATH', 'Cannot discard ignored or unrelated file: ' . $path);
-            }
-            $this->run(['clean', '-f', '--', $literal]);
-        }
+        return ['absolute' => $cursor, 'tracked' => $tracked, 'published' => $published !== ''];
     }
 
+    /** Last known published commit; null means this branch has never been published. */
     public function getPublishedRevision(string $branch): ?string
     {
         $ref = 'refs/remotes/origin/' . Storage::branch($branch);

@@ -184,9 +184,9 @@ gemeinsamen `sharedDirectory`. Ohne Angabe gilt das Template
 | `getDirectory()` | Gibt den Pfad zum Checkout zurück, auch wenn er noch nicht existiert. |
 | `pull()` | Erstellt den Checkout bei Bedarf, integriert Remote-Änderungen und stellt lokale Entwürfe wieder her. Lokale Änderungen gewinnen Konflikte; kein Entwurfs-Commit und kein Push. |
 | `commit($message = 'Update workspace')` | Optionaler lokaler Commit ohne Push; ohne Änderungen kein neuer Commit. |
-| `push($message = 'Update workspace')` | Committet den Entwurf und veröffentlicht ihn; bei Konflikten gewinnt die lokale Seite, konfliktfreie Remote-Änderungen bleiben erhalten. Kein Force Push. |
+| `push($message = 'Update workspace', $path = null)` | Ohne Pfad: wie bisher Commit und Push aller Änderungen mit lokaler Konfliktpräferenz. Mit exaktem Dateipfad: veröffentlicht ausschließlich diese Datei (auch Löschung), ohne andere lokale Änderungen oder Commits zu pushen. Kein Force Push. Bei konkurrierenden Remote-Änderungen derselben Datei zuerst Pull. |
 | `sync()` | Pull, dann Commit und Push. |
-| `purgeChanged()` | Verwirft unveröffentlichte Änderungen und lokale Commits relativ zum zuletzt bekannten Remote-Stand. |
+| `purgeChanged($path = null)` | Ohne Pfad: verwirft alle unveröffentlichten Änderungen und lokalen Commits. Mit exaktem Dateipfad: setzt nur diese Datei auf den letzten bekannten Remote-Stand zurück, ohne andere Änderungen oder Commits anzutasten. |
 | `hasUnpushedChanges()` | Erkennt Dirty Files und lokale, noch nicht gepushte Commits. |
 | `getFile($path, $revision = 'HEAD')` | Liest den committeten Dateiinhalt als String (auch binär), ohne Checkout oder Index zu ändern. Fehlende Tags werden gezielt von `origin` geholt. |
 | `getChangedFiles($revision = null, $targetRevision = null)` | Gibt eine Liste von `ChangeSet`-Objekten mit `filename` (relativer Pfad) und `change` (`created`, `changed`, `deleted`) zurück. Standard: letzter lokal bekannter Stand von `origin/<branch>`; alternativ `HEAD`, Tag oder vollständiger lokaler Commit-Hash. Ohne Zielrevision wird gegen den aktuellen Working Tree verglichen, einschließlich lokaler Commits, staged/unstaged Änderungen und nicht ignorierter neuer Dateien. Mit Zielrevision werden zwei Commit-Stände verglichen. |
@@ -202,6 +202,11 @@ $repo = $client->getRepository('git@github.com:example/repo.git', 'main', 'sites
 $repo->pull(); // Erstes Checkout; danach Remote-Stand aktualisieren, Entwurf erhalten.
 $directory = $repo->getDirectory(); // Jetzt im Production-Modus nutzbar.
 ```
+
+Gezielte Dateioperationen (ein nicht-null `path`) benötigen den aktualisierten
+SDK und Worker. Sie verwenden RPC-Version 2, damit ein alter Worker den Pfad
+nicht ignorieren und versehentlich alle Änderungen bearbeiten kann. In beiden
+Mock-Modi sind gezielte Dateioperationen nicht verfügbar.
 
 Der Worker sichert lokale Änderungen beim Pull temporär und legt sie auf
 den aktualisierten Stand. Bei Konflikten gewinnt die lokale Seite

@@ -121,15 +121,18 @@ final class VcsRemoteRepository implements VcsRepository
         $this->client()->call('commit', $params);
     }
 
-    /** Commits and publishes the draft with local conflict preference in one RPC. @see self::commit() */
-    public function push(string $message = 'Update workspace'): void
+    /** @inheritDoc */
+    public function push(string $message = 'Update workspace', ?string $path = null): void
     {
         $params = $this->params() + ['message' => $message];
+        if ($path !== null) {
+            $params['path'] = $path;
+        }
         if ($this->commitName !== null) {
             $params['authorName'] = $this->commitName;
             $params['authorEmail'] = $this->commitEmail;
         }
-        $this->client()->call('push', $params);
+        $this->client()->call('push', $params, version: $path === null ? 1 : 2);
     }
 
     /** Returns true for dirty or unpushed commits. @see self::getHistory() */
@@ -160,15 +163,13 @@ final class VcsRemoteRepository implements VcsRepository
     }
 
     /** @inheritDoc */
-    public function purgeChanged(): void
+    public function purgeChanged(?string $path = null): void
     {
-        $this->client()->call('purgeChanged', $this->params());
-    }
-
-    /** @inheritDoc */
-    public function purgeFile(string $path): void
-    {
-        $this->client()->call('purgeFile', $this->params() + ['path' => $path]);
+        $params = $this->params();
+        if ($path !== null) {
+            $params['path'] = $path;
+        }
+        $this->client()->call('purgeChanged', $params, version: $path === null ? 1 : 2);
     }
 
     public function getChangedFiles(?string $revision = null, ?string $targetRevision = null): array

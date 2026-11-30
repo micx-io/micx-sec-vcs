@@ -63,6 +63,19 @@ interface VcsRepository
     /** Discard local commits and all non-ignored changes since the last known published state. */
     public function purgeChanged(): void;
 
+    /**
+     * Restore one repository-relative file to the last known published state.
+     * Restores modified or deleted files and removes unpublished new files;
+     * leaves other paths, local commits and the remote branch untouched.
+     * Both mock backends reject this operation because they lack historical bytes.
+     * Example: $repo->purgeFile('docs/index.md');
+     * @param string $path Exact repository-relative file path, not a directory or pattern.
+     * @throws \Micx\Vcs\Exception\VcsException If the file cannot be safely restored.
+     * @see self::purgeChanged()
+     * @see self::getChangedFiles()
+     */
+    public function purgeFile(string $path): void;
+
     /** True for dirty files OR committed changes not yet published. */
     public function hasUnpushedChanges(): bool;
 

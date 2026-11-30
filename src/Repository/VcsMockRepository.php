@@ -170,6 +170,17 @@ final class VcsMockRepository implements VcsRepository
         $this->getDirectory();
     }
 
+    /** @inheritDoc */
+    public function purgeFile(string $path): void
+    {
+        $this->getDirectory();
+        throw new OperationFailedException(
+            ErrorCode::UNSUPPORTED_OPERATION,
+            'Cannot restore published file in mock mode: ' . $path,
+            'purgeFile',
+        );
+    }
+
     public function hasUnpushedChanges(): bool
     {
         $this->getDirectory();

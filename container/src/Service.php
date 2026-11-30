@@ -19,7 +19,7 @@ final class Service
      * Executes a repository RPC from its URL, branch and client-chosen path.
      *
      * @param string $method SDK repository method: ping, pull, push, commit,
-     *                       status, log, branches, getFile or getChangedFiles.
+     *                       status, log, branches, getFile, getChangedFiles, purgeChanged or purgeFile.
      * @param array<string,mixed> $params Required url, branch and directory.
      * @return array<string,mixed> RPC result.
      * @throws Fault Invalid parameters, unavailable Git or failed operation.
@@ -44,7 +44,7 @@ final class Service
             return ['pong' => true, 'ready' => $errors === [], 'errors' => $errors];
         }
 
-        if (!in_array($method, ['pull', 'push', 'commit', 'status', 'log', 'branches', 'getFile', 'getChangedFiles', 'purgeChanged'], true)) {
+        if (!in_array($method, ['pull', 'push', 'commit', 'status', 'log', 'branches', 'getFile', 'getChangedFiles', 'purgeChanged', 'purgeFile'], true)) {
             throw new Fault('UNKNOWN_METHOD', 'Unknown RPC method');
         }
 
@@ -164,6 +164,11 @@ final class Service
                     $git->purgeChanged($branch);
                     return ['revision' => $git->getRev()];
 
+                case 'purgeFile':
+                    $path = Storage::relative($params['path'] ?? '');
+                    $git->purgeFile($branch, $path);
+                    return ['revision' => $git->getRev()];
+
                 case 'getFile':
                     $path = Storage::relative($params['path'] ?? '');
                     $revision = array_key_exists('revision', $params) ? $params['revision'] : 'HEAD';
@@ -273,6 +278,10 @@ final class Service
                     'deleted' => ['mock_deleted.txt'],
                     'mockMode' => true,
                 ];
+            }
+            if ($method === 'purgeFile') {
+                $path = Storage::relative($params['path'] ?? '');
+                throw new Fault('UNSUPPORTED', 'Cannot restore published file in mock mode: ' . $path);
             }
             if ($method === 'getFile') {
                 Storage::relative($params['path'] ?? '');

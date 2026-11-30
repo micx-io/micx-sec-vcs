@@ -165,6 +165,12 @@ final class VcsRemoteRepository implements VcsRepository
         $this->client()->call('purgeChanged', $this->params());
     }
 
+    /** @inheritDoc */
+    public function purgeFile(string $path): void
+    {
+        $this->client()->call('purgeFile', $this->params() + ['path' => $path]);
+    }
+
     public function getChangedFiles(?string $revision = null, ?string $targetRevision = null): array
     {
         $result = $this->client()->call('getChangedFiles', $this->params() + ['revision' => $revision, 'targetRevision' => $targetRevision]);

@@ -25,7 +25,7 @@ final class SecureGit extends GitRepository
             'GIT_ATTR_NOSYSTEM'=>'1', 'GIT_NO_REPLACE_OBJECTS'=>'1'];
         // Nur Working-Tree-Schreiboperationen benötigen eine offene umask.
         // Git verwaltet Metadaten weiterhin mit privaten Rechten.
-        $writesWorktree = in_array($args[0] ?? '', ['checkout', 'merge', 'reset'], true)
+        $writesWorktree = in_array($args[0] ?? '', ['checkout', 'merge', 'reset', 'restore'], true)
             || (($args[0] ?? '') === 'stash' && ($args[1] ?? '') === 'push');
         if ($writesWorktree) {
             array_push($base, '-c', 'core.sharedRepository=0600');
@@ -490,6 +490,63 @@ final class SecureGit extends GitRepository
         $this->run(['clean', '-fd']);
         if ($this->pendingPullStash() !== null) {
             $this->run(['stash', 'drop', 'stash@{0}']);
+        }
+    }
+
+    /**
+     * Restore exactly one regular file to the published tree without moving HEAD.
+     * @param string $branch Checked-out branch.
+     * @param string $path Validated repository-relative filename.
+     * @throws Fault If the published base is unavailable or another path would be affected.
+     * @see self::purgeChanged()
+     */
+    public function purgeFile(string $branch, string $path): void
+    {
+        $this->assertNoPendingPullStash();
+        $revision = $this->getPublishedRevision($branch);
+        if ($revision === null) {
+            throw new Fault('GIT_FAILED', 'Cannot restore file without a published base: ' . $path);
+        }
+        $this->run(['cat-file', '-e', $revision . '^{commit}']);
+        $literal = ':(literal)' . $path;
+
+        // Weder Verzeichnisse noch Symlinks oder verschachtelte Checkouts bearbeiten.
+        $cursor = $this->work;
+        $parts = explode('/', $path);
+        foreach ($parts as $index => $part) {
+            $cursor .= '/' . $part;
+            clearstatcache(true, $cursor);
+            $last = $index === count($parts) - 1;
+            if (is_link($cursor) || (file_exists($cursor) && ($last ? !is_file($cursor) : !is_dir($cursor)))
+                || (!$last && (file_exists($cursor . '/.git') || is_link($cursor . '/.git')))) {
+                throw new Fault('INVALID_PATH', 'Cannot safely restore file: ' . $path);
+            }
+        }
+
+        // Ein literaler Pathspec kann auch Verzeichnisinhalte auswählen.
+        // Verhindere vor dem Restore jeden Datei-/Verzeichniskonflikt im Index.
+        $tracked = false;
+        foreach (explode("\0", $this->run(['ls-files', '-z'])) as $entry) {
+            if ($entry === $path) {
+                $tracked = true;
+            } elseif ($entry !== '' && (str_starts_with($entry, $path . '/') || str_starts_with($path, $entry . '/'))) {
+                throw new Fault('CONFLICT', 'Restoring file would affect another indexed path: ' . $entry);
+            }
+        }
+        $published = $this->run(['ls-tree', '-z', $revision, '--', $literal]);
+        if ($published !== '' && !preg_match('/^100(?:644|755) blob [0-9a-f]+\t/', $published)) {
+            throw new Fault('INVALID_PATH', 'Published path is not a regular file: ' . $path);
+        }
+
+        // Index und Working Tree nur für die gewählte Datei zurücksetzen.
+        if ($published !== '' || $tracked) {
+            $this->run(['restore', '--source=' . $revision, '--staged', '--worktree', '--', $literal]);
+        } elseif (file_exists($cursor)) {
+            // Untracked Dateien dürfen nur entfernt werden, wenn sie nicht ignoriert sind.
+            if ($this->run(['ls-files', '--others', '--exclude-standard', '-z', '--', $literal]) !== $path . "\0") {
+                throw new Fault('INVALID_PATH', 'Cannot discard ignored or unrelated file: ' . $path);
+            }
+            $this->run(['clean', '-f', '--', $literal]);
         }
     }
 

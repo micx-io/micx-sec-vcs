@@ -316,7 +316,7 @@ final class GitIntegrationTest extends TestCase
         try {
             $git->integrateRemote('HEAD', true);
             self::fail('Recovery without published base must not reset the checkout.');
-        } catch (\\Micx\\SecVcs\\Fault $failure) {
+        } catch (\Micx\SecVcs\Fault $failure) {
             self::assertSame('CONFLICT', $failure->kind);
         }
 

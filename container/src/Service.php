@@ -123,11 +123,11 @@ final class Service
 
             switch ($method) {
                 case 'pull':
-                    // Stash, merge and draft restoration share one repository lock.
+                    // Recovery-Branches nur bei verifiziertem Remote-Backup bereinigen.
                     $this->requireSsh();
-                    $git->pull();
+                    $recoveryBranch = $git->pull();
                     $this->assertCheckoutPermissions($directory, true);
-                    break;
+                    return ['revision' => $git->getRev(), 'recoveryBranch' => $recoveryBranch];
 
                 case 'push':
                     $this->requireSsh();

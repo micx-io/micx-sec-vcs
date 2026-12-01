@@ -252,6 +252,81 @@ final class GitIntegrationTest extends TestCase
         self::assertSame($published, $git->getRev());
     }
 
+    public function testFailedRecoveryPushRetainsStashAndCreatesLocalBackup(): void
+    {
+        $base = sys_get_temp_dir() . '/micx-recovery-' . bin2hex(random_bytes(8));
+        mkdir($base . '/work', 0777, true);
+        $work = $base . '/work';
+        $git = new SecureGit('git@example.test:repo.git', $work, $base . '/private.git', $base . '/key', $base . '/known_hosts');
+        $git->initialize('main', true);
+        file_put_contents($work . '/content.txt', 'base');
+        $git->commit('Base');
+        $original = $git->getRev();
+
+        $git->run(['checkout', '-b', 'incoming']);
+        file_put_contents($work . '/content.txt', 'remote');
+        $git->commit('Remote');
+        $published = $git->getRev();
+        $git->run(['checkout', 'main']);
+        $git->run(['update-ref', 'refs/remotes/origin/main', $published]);
+
+        // Recovery-Stash und eine spätere Änderung im Working Tree erhalten.
+        file_put_contents($work . '/content.txt', 'draft');
+        file_put_contents($work . '/draft-only.txt', 'new draft file');
+        $git->run(['add', '--all', '--', '.']);
+        $git->run(['stash', 'push', '--include-untracked', '--message', 'MICX pull recovery']);
+        file_put_contents($work . '/after-failure.txt', 'newer working tree edit');
+
+        // Der Git-Worker verbietet file:// als Transport: Push scheitert sofort.
+        $git->run(['remote', 'set-url', 'origin', 'file:///nonexistent/recovery.git']);
+        try {
+            $git->integrateRemote('refs/remotes/origin/main', true);
+            self::fail('A failed remote backup must stop destructive cleanup.');
+        } catch (\Micx\SecVcs\Fault $failure) {
+            self::assertSame('CONFLICT', $failure->kind);
+            self::assertStringContainsString('remote backup failed', $failure->getMessage());
+        }
+
+        $recovery = trim($git->run([
+            'for-each-ref', '--format=%(refname)', 'refs/heads/micx/recovery',
+        ]));
+        self::assertStringStartsWith('refs/heads/micx/recovery/main/', $recovery);
+        self::assertSame('draft', $git->run(['show', $recovery . ':content.txt']));
+        self::assertSame('new draft file', $git->run(['show', $recovery . ':draft-only.txt']));
+        self::assertSame('newer working tree edit', $git->run(['show', $recovery . '^:after-failure.txt']));
+        self::assertSame($original, $git->getRev());
+        self::assertSame('base', file_get_contents($work . '/content.txt'));
+        self::assertSame('newer working tree edit', file_get_contents($work . '/after-failure.txt'));
+        self::assertNotSame('', trim($git->run(['stash', 'list'])));
+    }
+
+    public function testRecoveryWithoutPublishedBaseKeepsOriginalStash(): void
+    {
+        $base = sys_get_temp_dir() . '/micx-recovery-no-base-' . bin2hex(random_bytes(8));
+        mkdir($base . '/work', 0777, true);
+        $work = $base . '/work';
+        $git = new SecureGit('git@example.test:repo.git', $work, $base . '/private.git', $base . '/key', $base . '/known_hosts');
+        $git->initialize('main', true);
+        file_put_contents($work . '/content.txt', 'base');
+        $git->commit('Base');
+        file_put_contents($work . '/content.txt', 'draft');
+        $git->run(['add', '--all', '--', '.']);
+        $git->run(['stash', 'push', '--include-untracked', '--message', 'MICX pull recovery']);
+
+        try {
+            $git->integrateRemote('HEAD', true);
+            self::fail('Recovery without published base must not reset the checkout.');
+        } catch (\Micx\SecVcs\Fault $failure) {
+            self::assertSame('CONFLICT', $failure->kind);
+        }
+
+        self::assertSame('base', file_get_contents($work . '/content.txt'));
+        self::assertSame('draft', $git->run(['show', 'refs/stash:content.txt']));
+        self::assertSame('', trim($git->run([
+            'for-each-ref', '--format=%(refname)', 'refs/heads/micx/recovery',
+        ])));
+    }
+
     public function testCheckoutAndMergeCreateSharedFilesWithPrivateGitMetadata(): void
     {
         $base = sys_get_temp_dir() . '/micx-shared-' . bin2hex(random_bytes(8));

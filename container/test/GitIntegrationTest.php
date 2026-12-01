@@ -252,6 +252,77 @@ final class GitIntegrationTest extends TestCase
         self::assertSame($published, $git->getRev());
     }
 
+    public function testPendingPullDraftIsCommittedToLocalRecoveryBranch(): void
+    {
+        $base = sys_get_temp_dir() . '/micx-recovery-' . bin2hex(random_bytes(8));
+        mkdir($base . '/work', 0777, true);
+        $work = $base . '/work';
+        $git = new SecureGit('git@example.test:repo.git', $work, $base . '/private.git', $base . '/key', $base . '/known_hosts');
+        $git->initialize('main', true);
+        file_put_contents($work . '/content.txt', 'base');
+        $git->commit('Base');
+
+        $git->run(['checkout', '-b', 'incoming']);
+        file_put_contents($work . '/content.txt', 'remote');
+        file_put_contents($work . '/remote-only.txt', 'remote only');
+        $git->commit('Remote');
+        $published = $git->getRev();
+        $git->run(['checkout', 'main']);
+        $git->run(['update-ref', 'refs/remotes/origin/main', $published]);
+
+        // Den nach einer fehlgeschlagenen Wiederherstellung liegenden Stash simulieren.
+        file_put_contents($work . '/content.txt', 'draft');
+        file_put_contents($work . '/draft-only.txt', 'new draft file');
+        $git->run(['add', '--all', '--', '.']);
+        $git->run(['stash', 'push', '--include-untracked', '--message', 'MICX pull recovery']);
+        file_put_contents($work . '/after-failure.txt', 'newer working tree edit');
+
+        $recovery = $git->integrateRemote('refs/remotes/origin/main', true);
+
+        self::assertNotNull($recovery);
+        self::assertStringStartsWith('micx/recovery/main/', $recovery);
+        self::assertSame($published, $git->getRev());
+        self::assertSame('remote', file_get_contents($work . '/content.txt'));
+        self::assertSame('remote only', file_get_contents($work . '/remote-only.txt'));
+        self::assertFileDoesNotExist($work . '/draft-only.txt');
+        self::assertFileDoesNotExist($work . '/after-failure.txt');
+        self::assertSame('draft', $git->run(['show', 'refs/heads/' . $recovery . ':content.txt']));
+        self::assertSame('new draft file', $git->run(['show', 'refs/heads/' . $recovery . ':draft-only.txt']));
+        self::assertSame('newer working tree edit', $git->run(['show', 'refs/heads/' . $recovery . '^:after-failure.txt']));
+        self::assertSame('', trim($git->run(['stash', 'list'])));
+        self::assertSame('', trim($git->run(['status', '--porcelain'])));
+        self::assertSame('', trim($git->run([
+            'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/micx/recovery',
+        ])));
+    }
+
+    public function testRecoveryWithoutPublishedBaseKeepsOriginalStash(): void
+    {
+        $base = sys_get_temp_dir() . '/micx-recovery-no-base-' . bin2hex(random_bytes(8));
+        mkdir($base . '/work', 0777, true);
+        $work = $base . '/work';
+        $git = new SecureGit('git@example.test:repo.git', $work, $base . '/private.git', $base . '/key', $base . '/known_hosts');
+        $git->initialize('main', true);
+        file_put_contents($work . '/content.txt', 'base');
+        $git->commit('Base');
+        file_put_contents($work . '/content.txt', 'draft');
+        $git->run(['add', '--all', '--', '.']);
+        $git->run(['stash', 'push', '--include-untracked', '--message', 'MICX pull recovery']);
+
+        try {
+            $git->integrateRemote('HEAD', true);
+            self::fail('Recovery without published base must not reset the checkout.');
+        } catch (\\Micx\\SecVcs\\Fault $failure) {
+            self::assertSame('CONFLICT', $failure->kind);
+        }
+
+        self::assertSame('base', file_get_contents($work . '/content.txt'));
+        self::assertSame('draft', $git->run(['show', 'refs/stash:content.txt']));
+        self::assertSame('', trim($git->run([
+            'for-each-ref', '--format=%(refname)', 'refs/heads/micx/recovery',
+        ])));
+    }
+
     public function testCheckoutAndMergeCreateSharedFilesWithPrivateGitMetadata(): void
     {
         $base = sys_get_temp_dir() . '/micx-shared-' . bin2hex(random_bytes(8));

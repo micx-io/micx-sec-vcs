@@ -100,7 +100,7 @@ final class SecureGit extends GitRepository
      * @throws Fault If Git cannot safely preserve or integrate the changes.
      * @see self::integrateRemote()
      */
-    public function pull(): ?string
+    public function pull()
     {
         $recovery = $this->recoverPendingPullStash();
         $branch = trim($this->run(['symbolic-ref', '--short', 'HEAD']));
@@ -189,10 +189,10 @@ final class SecureGit extends GitRepository
 
 
     /**
-     * Sichert einen liegengebliebenen Pull-Stash vollständig in der lokalen
-     * Branch-History und setzt erst danach den Checkout zurück.
+     * Sichert einen liegengebliebenen Pull-Stash als Commit und pusht ihn
+     * auf origin, bevor der Checkout zurückgesetzt wird.
      *
-     * @return ?string Name des lokalen Recovery-Branches oder null ohne Stash.
+     * @return ?string Name des Recovery-Branches oder null ohne Stash.
      * @throws Fault Wenn Sicherung oder Bereinigung nicht sicher möglich ist.
      * @see self::pull()
      */
@@ -251,7 +251,21 @@ final class SecureGit extends GitRepository
             throw new Fault('CONFLICT', 'Cannot verify local recovery branch: ' . $name);
         }
 
-        // Erst nach nachweisbarer Sicherung sind Reset und Stash-Drop zulässig.
+        // Ein fehlgeschlagener Remote-Push darf weder den Stash noch den
+        // Working Tree verändern. Der lokale Branch bleibt zusätzlich erhalten.
+        try {
+            $this->run(['push', 'origin', $ref . ':' . $ref]);
+            $remote = trim($this->run(['ls-remote', '--heads', 'origin', $ref]));
+            if ($remote !== $commit . "\t" . $ref) {
+                throw new Fault('CONFLICT', 'Recovery push could not be verified on origin: ' . $name);
+            }
+        } catch (Fault $failure) {
+            throw new Fault('CONFLICT', 'Recovery draft retained; remote backup failed for branch: ' . $name, [
+                'cause' => ['code' => $failure->kind, 'message' => $failure->getMessage()],
+            ]);
+        }
+
+        // Erst nach verifiziertem Remote-Backup sind Reset und Stash-Drop zulässig.
         $this->run(['reset', '--hard', $published]);
         $this->run(['clean', '-fd']);
         if ($this->pendingPullStash() !== $stash) {

@@ -44,10 +44,9 @@ pull followed by push.
 ## Failure and locking
 
 The worker has no interactive merge editor. Ordinary conflicts are
-resolved automatically by choosing the local side. Ambiguous structural
-conflicts or storage failures must not publish a partial draft: abort
-the merge, return an error, and retain the recovery stash if restoration
-cannot finish. A pending stash is reported as an unpublished change and
+resolved automatically by choosing the local side. If restoration fails,
+the worker aborts the merge and must not publish a partial draft on
+the normal branch. A pending stash is reported as an unpublished change and
 blocks commit/push until recovered or explicitly purged. The next pull
 recovers an abandoned stash by committing its draft tree to a unique
 `micx/recovery/<branch>/<timestamp>-<suffix>` branch. Any newer working

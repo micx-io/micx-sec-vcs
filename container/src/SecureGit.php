@@ -92,12 +92,21 @@ final class SecureGit extends GitRepository
         $this->run(['fetch', '--no-tags', 'origin', '+refs/heads/'.$branch.':refs/remotes/origin/'.$branch]);
         $this->run(['checkout', '-b', $branch, 'refs/remotes/origin/'.$branch]);
     }
-    public function pull()
+    /**
+     * Refresh the checkout, saving any abandoned pull draft on a local branch.
+     *
+     * Example: $recoveryBranch = $git->pull();
+     * @return ?string Local recovery branch name, or null when no recovery was needed.
+     * @throws Fault If Git cannot safely preserve or integrate the changes.
+     * @see self::integrateRemote()
+     */
+    public function pull(): ?string
     {
-        $this->assertNoPendingPullStash();
+        $recovery = $this->recoverPendingPullStash();
         $branch = trim($this->run(['symbolic-ref', '--short', 'HEAD']));
         $this->fetchBranch($branch);
-        $this->integrateRemote('refs/remotes/origin/'.$branch);
+
+        return $this->integrateRemote('refs/remotes/origin/' . $branch, true) ?? $recovery;
     }
 
     private function fetchBranch(string $branch): void
@@ -111,12 +120,17 @@ final class SecureGit extends GitRepository
      *
      * Example: $git->integrateRemote('refs/remotes/origin/main');
      * @param string $source Trusted local reference to the fetched revision.
-     * @throws Fault If integration or safe restoration fails.
+     * @param bool $recoverOnFailure Whether a failed pull should preserve the draft on a local branch.
+     * @return ?string Local recovery branch name, or null when the draft was restored.
+     * @throws Fault If integration or safe recovery fails.
      * @see self::pull()
      */
-    public function integrateRemote(string $source): void
+    public function integrateRemote(string $source, bool $recoverOnFailure = false): ?string
     {
-        $this->assertNoPendingPullStash();
+        $recovery = $recoverOnFailure ? $this->recoverPendingPullStash() : null;
+        if (!$recoverOnFailure) {
+            $this->assertNoPendingPullStash();
+        }
         $stash = null;
         if ($this->run(['status', '--porcelain=v1', '-z']) !== '') {
             if ($this->getRev() === '' || $this->run(['ls-files', '--unmerged', '-z']) !== '') {
@@ -134,19 +148,31 @@ final class SecureGit extends GitRepository
             }
         }
 
-        // Restore the draft even if remote integration fails.
+        // Bei einem nicht auflösbaren Pull-Konflikt den Draft lokal sichern.
         try {
             $this->mergeOurs($source);
         } catch (Fault $failure) {
             if ($stash !== null) {
+                if ($recoverOnFailure) {
+                    return $this->recoverPendingPullStash();
+                }
                 $this->restorePullStash($stash);
             }
             throw $failure;
         }
 
         if ($stash !== null) {
-            $this->restorePullStash($stash);
+            try {
+                $this->restorePullStash($stash);
+            } catch (Fault $failure) {
+                if (!$recoverOnFailure) {
+                    throw $failure;
+                }
+                return $this->recoverPendingPullStash();
+            }
         }
+
+        return $recovery;
     }
 
     private function pendingPullStash(): ?string
@@ -159,6 +185,81 @@ final class SecureGit extends GitRepository
         $subject = trim($this->run(['show', '-s', '--format=%s', $stash]));
 
         return $subject === 'On ' . $branch . ': ' . self::PULL_STASH_MESSAGE ? $stash : null;
+    }
+
+
+    /**
+     * Sichert einen liegengebliebenen Pull-Stash vollständig in der lokalen
+     * Branch-History und setzt erst danach den Checkout zurück.
+     *
+     * @return ?string Name des lokalen Recovery-Branches oder null ohne Stash.
+     * @throws Fault Wenn Sicherung oder Bereinigung nicht sicher möglich ist.
+     * @see self::pull()
+     */
+    private function recoverPendingPullStash(): ?string
+    {
+        $stash = $this->pendingPullStash();
+        if ($stash === null) {
+            return null;
+        }
+
+        $branch = trim($this->run(['symbolic-ref', '--short', 'HEAD']));
+        $published = $this->getPublishedRevision($branch);
+        if ($published === null) {
+            throw new Fault('CONFLICT', 'Cannot recover pull without a published base; recovery stash retained');
+        }
+
+        // Auch zwischenzeitliche Änderungen am Working Tree separat sichern.
+        $parent = $this->getRev();
+        if ($parent === '') {
+            throw new Fault('CONFLICT', 'Cannot recover pull without a local commit; recovery stash retained');
+        }
+        if ($this->run(['status', '--porcelain=v1', '-z']) !== '') {
+            $index = $this->gitDir . '/micx-recovery-index-' . bin2hex(random_bytes(12));
+            try {
+                $this->run(['read-tree', 'HEAD'], indexFile: $index);
+                $this->run(['add', '--all', '--', '.'], indexFile: $index);
+                $tree = trim($this->run(['write-tree'], indexFile: $index));
+                $headTree = trim($this->run(['rev-parse', 'HEAD^{tree}']));
+                if ($tree !== $headTree) {
+                    $parent = trim($this->run([
+                        'commit-tree', $tree, '-p', $parent,
+                        '-m', 'MICX recovery: workspace after failed pull',
+                    ]));
+                }
+            } finally {
+                foreach ([$index, $index . '.lock'] as $temporary) {
+                    clearstatcache(true, $temporary);
+                    if (file_exists($temporary) && !unlink($temporary)) {
+                        throw new Fault('IO_ERROR', 'Cannot remove recovery index: ' . $temporary);
+                    }
+                }
+            }
+        }
+
+        // Der Branch-Tip enthält immer den ursprünglichen Draft, nicht den
+        // ggf. bereits teilweise wiederhergestellten Working Tree.
+        $draftTree = trim($this->run(['rev-parse', '--verify', $stash . '^{tree}']));
+        $commit = trim($this->run([
+            'commit-tree', $draftTree, '-p', $parent,
+            '-m', 'MICX recovery: draft before failed pull',
+        ]));
+        $name = 'micx/recovery/' . $branch . '/' . gmdate('Ymd-His') . '-' . bin2hex(random_bytes(6));
+        $ref = 'refs/heads/' . $name;
+        $this->run(['update-ref', $ref, $commit, str_repeat('0', strlen($commit))]);
+        if (trim($this->run(['rev-parse', '--verify', $ref])) !== $commit) {
+            throw new Fault('CONFLICT', 'Cannot verify local recovery branch: ' . $name);
+        }
+
+        // Erst nach nachweisbarer Sicherung sind Reset und Stash-Drop zulässig.
+        $this->run(['reset', '--hard', $published]);
+        $this->run(['clean', '-fd']);
+        if ($this->pendingPullStash() !== $stash) {
+            throw new Fault('CONFLICT', 'Pull recovery stash changed unexpectedly; local backup: ' . $name);
+        }
+        $this->run(['stash', 'drop', 'stash@{0}']);
+
+        return $name;
     }
 
     private function assertNoPendingPullStash(): void

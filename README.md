@@ -182,7 +182,7 @@ gemeinsamen `sharedDirectory`. Ohne Angabe gilt das Template
 | Methode | Verhalten |
 |---|---|
 | `getDirectory()` | Gibt den Pfad zum Checkout zurück, auch wenn er noch nicht existiert. |
-| `pull()` | Erstellt den Checkout bei Bedarf, integriert Remote-Änderungen und stellt lokale Entwürfe wieder her. Lokale Änderungen gewinnen Konflikte; kein Entwurfs-Commit und kein Push. |
+| `pull()` | Erstellt den Checkout bei Bedarf, integriert Remote-Änderungen und stellt lokale Entwürfe wieder her. Lokale Änderungen gewinnen Konflikte; nur bei Recovery wird ein Sicherungs-Branch gepusht. |
 | `commit($message = 'Update workspace')` | Optionaler lokaler Commit ohne Push; ohne Änderungen kein neuer Commit. |
 | `push($message = 'Update workspace', $path = null)` | Ohne Pfad: wie bisher Commit und Push aller Änderungen mit lokaler Konfliktpräferenz. Mit exaktem Dateipfad: veröffentlicht ausschließlich diese Datei (auch Löschung), ohne andere lokale Änderungen oder Commits zu pushen. Kein Force Push. Bei konkurrierenden Remote-Änderungen derselben Datei zuerst Pull. |
 | `sync()` | Pull, dann Commit und Push. |
@@ -212,8 +212,14 @@ Der Worker sichert lokale Änderungen beim Pull temporär und legt sie auf
 den aktualisierten Stand. Bei Konflikten gewinnt die lokale Seite
 (Accept Mine); nicht kollidierende Änderungen werden übernommen. Der
 Entwurf bleibt uncommittet und kann durch `purgeChanged()` verworfen
-werden. Der alte Pull-Message-Parameter wird aus Kompatibilitätsgründen
-weiter akzeptiert, hat aber keine Wirkung. `push($message)` erstellt den
+werden. Schlägt die Wiederherstellung fehl oder existiert ein Recovery-Stash
+aus einem früheren Pull, sichert der Worker die Änderungen als Commit in
+einem eindeutigen `micx/recovery/...`-Branch und pusht diesen auf `origin`.
+Erst nach Prüfung des Remote-Refs werden der Checkout zurückgesetzt und der
+Stash entfernt. Bei Push-Fehlern bleiben Stash und Working Tree erhalten.
+Die RPC-Pull-Antwort enthält `recoveryBranch` (sonst `null`).
+Der alte Pull-Message-Parameter wird aus Kompatibilitätsgründen weiterhin
+akzeptiert, hat aber keine Wirkung. `push($message)` erstellt den regulären
 Commit und veröffentlicht ihn unter derselben Repository-Sperre.
 
 Siehe [Architektur und Veröffentlichungsgrenze](ARCHITECTURE.md).

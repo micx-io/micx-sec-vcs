@@ -48,7 +48,18 @@ resolved automatically by choosing the local side. Ambiguous structural
 conflicts or storage failures must not publish a partial draft: abort
 the merge, return an error, and retain the recovery stash if restoration
 cannot finish. A pending stash is reported as an unpublished change and
-blocks further commit/push/pull until recovered or explicitly purged.
+blocks commit/push until recovered or explicitly purged. The next pull
+recovers an abandoned stash by committing its draft tree to a unique
+`micx/recovery/<branch>/<timestamp>-<suffix>` branch. Any newer working
+tree edits are stored in a parent commit on that recovery branch.
+The worker pushes the branch to `origin` without force and verifies
+the remote ref before resetting the checkout to the last known
+published state and dropping the stash. Neither the regular branch
+nor its upstream is pushed as part of this recovery.
+If the backup push or verification fails, the stash and working tree
+remain intact and the caller receives a conflict; the local recovery
+branch is retained. The RPC pull result includes `recoveryBranch`
+(null if no recovery was needed).
 The repository lock spans each RPC; applications must not concurrently
 write shared files during a Git operation. Ignored files are not stashed
 or cleaned; merge must not overwrite ignored paths.
